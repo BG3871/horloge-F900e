@@ -1,0 +1,5 @@
+# Identifiants Wi-Fi et adresse de l'écran : jamais publiés / never published
+esp32/include/secrets.h
+esp32/.pio/
+__pycache__/
+sauvegarde-heure-*.txt
