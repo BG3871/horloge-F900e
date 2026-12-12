@@ -17,8 +17,29 @@ Les mêmes que l'ESP32 (voir `HorlogeF900e/Trames.swift`) :
 - relecture 2 s après chaque réglage (±2 s) ;
 - confirmation demandée avant chaque réglage.
 
-## Installer l'appli sur l'iPhone
-Il faut un Mac avec Xcode, et un compte développeur Apple.
+## Sans Mac : GitHub Actions et TestFlight
+Un Mac de GitHub compile l'appli à chaque modification du dossier `ios/` (onglet *Actions*, workflow *Appli iPhone*). Le même workflow peut aussi l'envoyer sur TestFlight. Tout se règle depuis un navigateur.
+
+### À faire une seule fois
+1. **Identifiant de l'appli** : sur [developer.apple.com](https://developer.apple.com/account/resources/identifiers/list), *Identifiers* > **+** > *App IDs* > *App*. Description `Horloge F900e`, Bundle ID *Explicit*, par exemple `fr.votrenom.horlogef900e`. Aucune option à cocher.
+2. **Fiche de l'appli** : sur [App Store Connect](https://appstoreconnect.apple.com/apps), **+** > *Nouvelle app*. Plateforme iOS, nom au choix (il doit être libre sur l'App Store, par exemple `Horloge F900e Bruno`), langue française, l'identifiant de l'étape 1, SKU au choix. L'appli reste privée : elle ne sera pas publiée, seulement distribuée par TestFlight.
+3. **Clé API** : App Store Connect > *Utilisateurs et accès* > *Intégrations* > *Clés API App Store Connect* > *Clés d'équipe* > **+**. Nom `GitHub`, accès **Admin** (nécessaire pour que GitHub crée les certificats de signature). Téléchargez le fichier `AuthKey_XXXX.p8` (une seule fois possible). Notez le **Key ID** et l'**Issuer ID** affichés sur la page.
+4. **Team ID** : sur [developer.apple.com > Membership](https://developer.apple.com/account#MembershipDetailsCard), 10 caractères.
+5. **Dans GitHub** : repo > *Settings* > *Secrets and variables* > *Actions*.
+   - Onglet *Secrets*, **New repository secret** pour chacun : `ASC_KEY_ID` (Key ID), `ASC_ISSUER_ID` (Issuer ID), `APPLE_TEAM_ID` (Team ID), `ASC_KEY_P8` (tout le contenu du fichier `.p8`, ouvert dans un éditeur de texte, lignes `BEGIN` et `END` comprises).
+   - Onglet *Variables*, **New repository variable** : `BUNDLE_ID`, l'identifiant de l'étape 1.
+6. Sur l'iPhone, installez l'appli **TestFlight** depuis l'App Store.
+
+### Envoyer une version sur l'iPhone
+1. Onglet *Actions* du repo > *Appli iPhone* > **Run workflow** (le bouton n'apparaît qu'une fois le workflow présent sur la branche `main`).
+2. Après 10 à 20 minutes, la version apparaît dans App Store Connect > l'appli > *TestFlight*. Apple la traite encore quelques minutes.
+3. La première fois : *TestFlight* > *Testeurs internes* > **+**, créez un groupe et ajoutez-vous. Vous recevez une invitation à ouvrir dans l'appli TestFlight.
+4. Si Apple demande des informations sur le chiffrement, l'appli n'en utilise pas (déjà déclaré dans l'appli).
+
+Les versions TestFlight expirent au bout de 90 jours : relancez simplement le workflow.
+
+## Avec un Mac
+Il faut Xcode et un compte développeur Apple.
 
 ### Avec XcodeGen (le plus simple)
 ```
