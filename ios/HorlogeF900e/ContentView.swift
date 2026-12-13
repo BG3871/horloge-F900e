@@ -27,6 +27,21 @@ struct ContentView: View {
 
                 if client.occupe { ProgressView() }
 
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Réglage automatique", isOn: $client.modeAuto)
+                    if client.modeAuto {
+                        Text(client.etatAuto)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("À chaque allumage du vélo, l'appli vérifie l'heure et la règle si besoin, même fermée.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+
                 journal
             }
             .padding()
