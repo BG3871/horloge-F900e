@@ -1,41 +1,65 @@
 // Connexion Bluetooth à l'écran ERGO920 : lecture de l'heure, réglage vérifié, journal.
-// Prototype au premier plan : une opération à la fois, lancée par un bouton.
+// Deux façons de travailler :
+// - au premier plan, par les boutons Lire / Régler ;
+// - en mode automatique : une connexion « en attente » vers l'écran reste ouverte auprès d'iOS.
+//   Dès que l'écran s'allume à portée, iOS connecte l'iPhone et réveille l'appli (même en
+//   arrière-plan, ou relancée par iOS) ; l'appli lit l'heure et la règle si besoin, puis garde la
+//   liaison jusqu'à l'extinction de l'écran, pour ne pas recommencer tant qu'il reste allumé.
 import Foundation
 import CoreBluetooth
+import UIKit
+import UserNotifications
 
 final class ErgoClient: NSObject, ObservableObject {
-    enum Operation { case lire, regler }
+    enum Operation { case lire, regler, auto }
 
     @Published private(set) var journal: [String] = []
     @Published private(set) var occupe = false
     @Published private(set) var bluetoothPret = false
     @Published private(set) var dernierEcart: Int64?
+    @Published private(set) var etatAuto = ""
+    @Published var modeAuto: Bool {
+        didSet {
+            guard modeAuto != oldValue else { return }
+            defaults.set(modeAuto, forKey: cleModeAuto)
+            modeAutoChange()
+        }
+    }
 
     private var central: CBCentralManager!
     private var ecran: CBPeripheral?
     private var carEcriture: CBCharacteristic?
     private var carNotif: CBCharacteristic?
     private var operation: Operation?
+    private var preparationLancee = false
     private var abonnementDemande = false
     private var servicesRestants = 0
+    private var essaisReglage = 0
     private var minuteur: DispatchWorkItem?
     private var attenteReponse: (([UInt8]) -> Void)?
+    private var tacheArrierePlan: UIBackgroundTaskIdentifier = .invalid
 
     private let defaults = UserDefaults.standard
     private let cleIdentifiant = "identifiantEcran"  // identifiant iOS de l'écran (pas son adresse)
     private let cleService = "serviceEcran"          // service qui porte les deux caractéristiques
+    private let cleModeAuto = "modeAuto"
+    private let identifiantRestauration = "fr.horlogef900e.central"
 
     private lazy var fichierJournal: URL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("journal.txt")
 
     override init() {
+        modeAuto = UserDefaults.standard.bool(forKey: "modeAuto")
         super.init()
         chargerJournal()
-        central = CBCentralManager(delegate: self, queue: .main)
+        // La clé de restauration permet à iOS de relancer l'appli pour un événement Bluetooth.
+        central = CBCentralManager(delegate: self, queue: .main,
+                                   options: [CBCentralManagerOptionRestoreIdentifierKey: identifiantRestauration])
     }
 
     var journalTexte: String { journal.joined(separator: "\n") }
+    var ecranConnu: Bool { defaults.string(forKey: cleIdentifiant) != nil }
 
     // MARK: - Actions de l'interface
 
@@ -45,8 +69,7 @@ final class ErgoClient: NSObject, ObservableObject {
             noter("Bluetooth indisponible : \(texteEtat(central.state))")
             return
         }
-        occupe = true
-        operation = op
+        commencer(op)
         noter(op == .lire ? "— Lecture de l'heure —" : "— Réglage de l'heure —")
         trouverEcran()
     }
@@ -56,26 +79,29 @@ final class ErgoClient: NSObject, ObservableObject {
         noter("— Diagnostic —")
         noter("Bluetooth : \(texteEtat(central.state))")
         noter("écran mémorisé : \(defaults.string(forKey: cleIdentifiant) ?? "aucun")")
-        guard let s = defaults.string(forKey: cleService) else {
-            noter("service de l'écran pas encore connu : faites d'abord une lecture réussie")
-            return
-        }
-        noter("service de l'heure : \(s)")
+        noter("mode automatique : \(modeAuto ? "activé" : "désactivé")")
         guard central.state == .poweredOn else { return }
-        let connectes = central.retrieveConnectedPeripherals(withServices: [CBUUID(string: s)])
+        // L'écran annonce aussi les services standard batterie (180F) et infos de l'appareil (180A)
+        var services = [CBUUID(string: "180F"), CBUUID(string: "180A")]
+        if let s = defaults.string(forKey: cleService) { services.append(CBUUID(string: s)) }
+        let connectes = central.retrieveConnectedPeripherals(withServices: services)
         if connectes.isEmpty {
-            noter("aucun écran connecté à l'iPhone en ce moment")
+            noter("aucun écran relié à l'iPhone en ce moment")
         } else {
             for p in connectes {
-                noter("connecté à l'iPhone (par cette appli ou une autre) : \(p.name ?? "?") \(p.identifier.uuidString)")
+                let parNous = p == ecran && p.state == .connected
+                noter("relié à l'iPhone : \(p.name ?? "?") \(p.identifier.uuidString)"
+                      + (parNous ? " (liaison de cette appli)" : " (par cette appli ou une autre)"))
             }
         }
     }
 
     func oublierEcran() {
+        modeAuto = false
         defaults.removeObject(forKey: cleIdentifiant)
         defaults.removeObject(forKey: cleService)
         noter("écran oublié par l'appli (l'appairage iOS reste dans Réglages > Bluetooth)")
+        majEtatAuto()
     }
 
     func effacerJournal() {
@@ -83,9 +109,75 @@ final class ErgoClient: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: fichierJournal)
     }
 
+    // MARK: - Mode automatique
+
+    private func modeAutoChange() {
+        if modeAuto {
+            noter("mode automatique activé")
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            armerAttente()
+        } else {
+            noter("mode automatique désactivé")
+            if !occupe, let p = ecran ?? peripheriqueConnu() {
+                central.cancelPeripheralConnection(p)  // annule aussi la connexion en attente
+                ecran = nil
+            }
+            majEtatAuto()
+        }
+    }
+
+    private func peripheriqueConnu() -> CBPeripheral? {
+        guard let s = defaults.string(forKey: cleIdentifiant), let id = UUID(uuidString: s) else { return nil }
+        return central.retrievePeripherals(withIdentifiers: [id]).first
+    }
+
+    /// Demande à iOS de connecter l'écran dès qu'il apparaît. Sans délai : la demande reste valable
+    /// tant qu'elle n'est pas annulée, y compris appli suspendue ou relancée par iOS.
+    private func armerAttente() {
+        defer { majEtatAuto() }
+        guard modeAuto, !occupe, central.state == .poweredOn else { return }
+        guard let p = ecran ?? peripheriqueConnu() else {
+            noter("mode automatique : faites d'abord une lecture réussie pour mémoriser l'écran")
+            return
+        }
+        ecran = p
+        p.delegate = self
+        if p.state == .connected { return }  // déjà relié : on attendra la déconnexion
+        central.connect(p, options: nil)
+    }
+
+    private func majEtatAuto() {
+        guard modeAuto else { etatAuto = ""; return }
+        if central.state != .poweredOn { etatAuto = "Bluetooth indisponible"; return }
+        if !ecranConnu { etatAuto = "Écran pas encore mémorisé : faites une lecture"; return }
+        if occupe { etatAuto = "Écran connecté, vérification en cours…"; return }
+        if ecran?.state == .connected { etatAuto = "Écran allumé, déjà vérifié"; return }
+        etatAuto = "En attente de l'allumage de l'écran"
+    }
+
     // MARK: - Déroulé d'une opération
 
+    private func commencer(_ op: Operation) {
+        occupe = true
+        operation = op
+        essaisReglage = 0
+        preparationLancee = false
+        if tacheArrierePlan == .invalid {
+            // Quelques secondes de plus si l'appli passe en arrière-plan pendant l'opération
+            tacheArrierePlan = UIApplication.shared.beginBackgroundTask(withName: "horloge") { [weak self] in
+                self?.echec("temps d'arrière-plan épuisé")
+            }
+        }
+        majEtatAuto()
+    }
+
     private func trouverEcran() {
+        // 0. Liaison de cette appli déjà ouverte (mode automatique) : on la réutilise.
+        if let p = ecran, p.state == .connected {
+            noter("écran déjà relié à cette appli")
+            preparerLiaison(p)
+            return
+        }
         // 1. Écran déjà relié à l'iPhone, par exemple par l'appli Decathlon : on partage la liaison.
         if let s = defaults.string(forKey: cleService) {
             let connectes = central.retrieveConnectedPeripherals(withServices: [CBUUID(string: s)])
@@ -96,8 +188,7 @@ final class ErgoClient: NSObject, ObservableObject {
             }
         }
         // 2. Écran déjà connu : connexion directe, sans recherche.
-        if let s = defaults.string(forKey: cleIdentifiant), let id = UUID(uuidString: s),
-           let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+        if let p = peripheriqueConnu() {
             noter("écran connu, connexion directe…")
             connecter(p)
             return
@@ -117,6 +208,19 @@ final class ErgoClient: NSObject, ObservableObject {
             self?.echec("connexion impossible en 15 s (vélo éteint ou trop loin ?)")
         }
         central.connect(p, options: nil)
+    }
+
+    /// Liaison établie : découverte des services, puis des deux caractéristiques de l'heure.
+    private func preparerLiaison(_ p: CBPeripheral) {
+        guard !preparationLancee else { return }
+        preparationLancee = true
+        carEcriture = nil
+        carNotif = nil
+        abonnementDemande = false
+        armerMinuteur(30) { [weak self] in
+            self?.echec("préparation de la liaison trop longue (fenêtre d'appairage restée ouverte ?)")
+        }
+        p.discoverServices(nil)
     }
 
     private func liaisonPrete() {
@@ -141,18 +245,23 @@ final class ErgoClient: NSObject, ObservableObject {
         let ecart = valeur - attendu
         dernierEcart = ecart
         noter("lecture : écran = \(Trames.texte(valeur)), iPhone = \(Trames.texte(attendu)), écart = \(signe(ecart)) s")
-        guard operation == .regler else {
+        guard operation == .regler || operation == .auto else {
             terminer("lecture réussie")
             return
         }
+        reglerPuisVerifier(ecart: ecart)
+    }
 
-        // SET_TIME au début d'une seconde à venir, comme ble_heure.py
+    /// SET_TIME au début d'une seconde à venir, comme ble_heure.py, puis relecture 2 s après.
+    /// En cas d'échec de la relecture : un seul nouvel essai, comme l'ESP32.
+    private func reglerPuisVerifier(ecart: Int64) {
         let maintenant = Date().timeIntervalSince1970
         let cibleDate = Date(timeIntervalSince1970: floor(maintenant) + 2)
         if let refus = Securites.refus(ecart: ecart, cible: cibleDate) {
             terminer(refus)
             return
         }
+        essaisReglage += 1
         let delai = cibleDate.timeIntervalSince1970 - maintenant
         DispatchQueue.main.asyncAfter(deadline: .now() + delai) { [weak self] in
             guard let self, self.occupe else { return }
@@ -166,12 +275,21 @@ final class ErgoClient: NSObject, ObservableObject {
                 guard let self, self.occupe else { return }
                 self.lireHeure { [weak self] valeur in
                     guard let self else { return }
-                    let ecart = valeur - Trames.heureEcran()
-                    self.dernierEcart = ecart
-                    self.noter("relecture : écran = \(Trames.texte(valeur)), écart = \(self.signe(ecart)) s")
-                    if abs(ecart) <= Securites.ecartVerifie {
+                    let nouvelEcart = valeur - Trames.heureEcran()
+                    self.dernierEcart = nouvelEcart
+                    self.noter("relecture : écran = \(Trames.texte(valeur)), écart = \(self.signe(nouvelEcart)) s")
+                    if abs(nouvelEcart) <= Securites.ecartVerifie {
+                        if self.operation == .auto {
+                            self.notifier("Écran remis à l'heure", "Il avait \(self.signe(ecart)) s d'écart.")
+                        }
                         self.terminer("réglage vérifié")
+                    } else if self.essaisReglage < 2 {
+                        self.noter("relecture hors tolérance, nouvel essai")
+                        self.reglerPuisVerifier(ecart: nouvelEcart)
                     } else {
+                        if self.operation == .auto {
+                            self.notifier("Réglage de l'écran non vérifié", "Ouvrez l'appli pour voir le journal.")
+                        }
                         self.echec("l'heure relue ne correspond pas (écart > \(Securites.ecartVerifie) s)")
                     }
                 }
@@ -211,22 +329,40 @@ final class ErgoClient: NSObject, ObservableObject {
     private func fin() {
         occupe = false  // avant la déconnexion, pour qu'elle ne soit pas notée comme un échec
         operation = nil
+        preparationLancee = false
         annulerMinuteur()
         attenteReponse = nil
         if central.isScanning { central.stopScan() }
         if let p = ecran {
-            if let c = carNotif, p.state == .connected, c.isNotifying { p.setNotifyValue(false, for: c) }
-            // Si une autre appli utilise aussi l'écran, iOS garde sa liaison ouverte.
-            central.cancelPeripheralConnection(p)
+            if modeAuto && p.state == .connected {
+                // On garde la liaison tant que l'écran reste allumé : pas de nouvelle vérification
+                // avant qu'il s'éteigne puis se rallume (sa déconnexion réarme l'attente).
+            } else {
+                if let c = carNotif, p.state == .connected, c.isNotifying { p.setNotifyValue(false, for: c) }
+                // Si une autre appli utilise aussi l'écran, iOS garde sa liaison ouverte.
+                central.cancelPeripheralConnection(p)
+                if !modeAuto { ecran = nil }
+            }
         }
-        ecran = nil
-        carEcriture = nil
-        carNotif = nil
         abonnementDemande = false
         servicesRestants = 0
+        if modeAuto, ecran?.state != .connected { armerAttente() }
+        majEtatAuto()
+        if tacheArrierePlan != .invalid {
+            UIApplication.shared.endBackgroundTask(tacheArrierePlan)
+            tacheArrierePlan = .invalid
+        }
     }
 
     // MARK: - Outils
+
+    private func notifier(_ titre: String, _ texte: String) {
+        let contenu = UNMutableNotificationContent()
+        contenu.title = titre
+        contenu.body = texte
+        let requete = UNNotificationRequest(identifier: UUID().uuidString, content: contenu, trigger: nil)
+        UNUserNotificationCenter.current().add(requete)
+    }
 
     private func armerMinuteur(_ secondes: TimeInterval, _ action: @escaping () -> Void) {
         minuteur?.cancel()
@@ -279,16 +415,37 @@ final class ErgoClient: NSObject, ObservableObject {
 // MARK: - CBCentralManagerDelegate
 
 extension ErgoClient: CBCentralManagerDelegate {
+    /// Appelé quand iOS relance l'appli pour un événement Bluetooth (connexion en attente aboutie…).
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let peripheriques = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+        let connu = defaults.string(forKey: cleIdentifiant)
+        if let p = peripheriques.first(where: { $0.identifier.uuidString == connu }) ?? peripheriques.first {
+            ecran = p
+            p.delegate = self
+            noter("appli relancée par iOS pour l'écran (\(p.state == .connected ? "connecté" : "en attente"))")
+        }
+    }
+
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         bluetoothPret = central.state == .poweredOn
         noter("Bluetooth : \(texteEtat(central.state))")
-        if central.state != .poweredOn { echec("Bluetooth coupé") }
+        if central.state != .poweredOn {
+            echec("Bluetooth coupé")
+            majEtatAuto()
+            return
+        }
+        if modeAuto, !occupe, let p = ecran, p.state == .connected {
+            // Relancée par iOS alors que l'écran est déjà relié : on fait la vérification.
+            demarrerAuto(p)
+        } else {
+            armerAttente()
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let nom = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
-        guard occupe, ecran == nil, nom.hasPrefix(Trames.nomEcran) else { return }
+        guard occupe, ecran?.state != .connected, nom.hasPrefix(Trames.nomEcran) else { return }
         central.stopScan()
         noter("écran trouvé : \(nom) (RSSI \(RSSI) dBm), mémorisé pour les prochaines fois")
         defaults.set(peripheral.identifier.uuidString, forKey: cleIdentifiant)
@@ -296,23 +453,43 @@ extension ErgoClient: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard occupe, peripheral == ecran else { return }
-        noter("connecté, découverte des services…")
-        armerMinuteur(30) { [weak self] in
-            self?.echec("préparation de la liaison trop longue (fenêtre d'appairage restée ouverte ?)")
+        if occupe {
+            guard peripheral == ecran else { return }
+            noter("connecté, découverte des services…")
+            preparerLiaison(peripheral)
+        } else if modeAuto {
+            demarrerAuto(peripheral)
         }
-        peripheral.discoverServices(nil)
+    }
+
+    private func demarrerAuto(_ p: CBPeripheral) {
+        guard !occupe else { return }
+        ecran = p
+        p.delegate = self
+        commencer(.auto)
+        noter("— Écran allumé : vérification automatique —")
+        preparerLiaison(p)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        echec("connexion refusée : \(error?.localizedDescription ?? "raison inconnue")")
+        if occupe {
+            echec("connexion refusée : \(error?.localizedDescription ?? "raison inconnue")")
+        } else if modeAuto {
+            noter("connexion automatique refusée : \(error?.localizedDescription ?? "raison inconnue")")
+            armerAttente()
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        guard occupe, peripheral == ecran else { return }
-        echec("l'écran a coupé la connexion (\(error?.localizedDescription ?? "sans raison")). "
-              + "Si l'iPhone n'est pas encore appairé : mettre l'écran en mode appairage (bouton bas d'assistance, "
-              + "logo Bluetooth qui clignote) puis relancer.")
+        guard peripheral == ecran else { return }
+        if occupe {
+            echec("l'écran a coupé la connexion (\(error?.localizedDescription ?? "sans raison")). "
+                  + "Si l'iPhone n'est pas encore appairé : mettre l'écran en mode appairage (bouton bas d'assistance, "
+                  + "logo Bluetooth qui clignote) puis relancer.")
+        } else if modeAuto {
+            noter("écran éteint ou hors de portée : en attente du prochain allumage")
+            armerAttente()
+        }
     }
 }
 
@@ -343,8 +520,12 @@ extension ErgoClient: CBPeripheralDelegate {
         }
         if let notif = carNotif, carEcriture != nil, !abonnementDemande {
             abonnementDemande = true
-            noter("caractéristiques trouvées, activation des notifications…")
-            peripheral.setNotifyValue(true, for: notif)
+            if notif.isNotifying {
+                liaisonPrete()  // liaison gardée depuis la dernière fois : notifications déjà actives
+            } else {
+                noter("caractéristiques trouvées, activation des notifications…")
+                peripheral.setNotifyValue(true, for: notif)
+            }
         } else if servicesRestants <= 0, !abonnementDemande {
             echec("caractéristiques de l'heure introuvables")
         }
@@ -357,7 +538,8 @@ extension ErgoClient: CBPeripheralDelegate {
             echec("notifications refusées : \(error.localizedDescription) (appairage refusé ?)")
             return
         }
-        if characteristic.isNotifying { liaisonPrete() }
+        // Seulement pendant la préparation (pas de réponse attendue) : évite une double lecture.
+        if characteristic.isNotifying, abonnementDemande, attenteReponse == nil { liaisonPrete() }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {

@@ -2,11 +2,19 @@
 
 Prototype d'une appli iPhone qui fait le travail de l'ESP32 : lire l'heure de l'écran ERGO920 et la régler sur l'heure de l'iPhone. L'heure de l'iPhone sert de référence, il n'y a donc besoin ni de Wi-Fi ni de NTP.
 
-**État** : version 0.1, au premier plan seulement (boutons *Lire l'heure* et *Régler*). Pas encore testée sur un vélo. Son but est de vérifier d'abord deux points :
-1. l'iPhone arrive-t-il à s'appairer avec l'écran ?
-2. l'appli fonctionne-t-elle quand l'appli Decathlon est elle aussi reliée à l'écran ?
+**État** : version 0.2. Lecture et réglage à la demande, et **réglage automatique** en arrière-plan. Testé sur un vélo (13 décembre 2026) : appairage, lecture et cohabitation avec l'appli Decathlon fonctionnent. Le réglage réel et le mode automatique restent à confirmer sur le vélo.
 
-Le mode automatique en arrière-plan viendra ensuite, si ces deux tests réussissent.
+## Mode automatique
+Activez **Réglage automatique** après une première lecture réussie (l'écran doit être mémorisé). L'appli demande alors à iOS de la connecter à l'écran dès qu'il s'allume à portée :
+1. iOS connecte l'iPhone et réveille l'appli, même en arrière-plan ou fermée par iOS ;
+2. l'appli lit l'heure et la règle si l'écart atteint 20 s, avec les mêmes sécurités que l'ESP32 ;
+3. elle garde la liaison tant que l'écran reste allumé, pour ne pas recommencer, puis attend le prochain allumage ;
+4. une notification signale chaque réglage.
+
+Limites d'iOS :
+- **ne fermez pas l'appli en la balayant** dans le sélecteur d'applis : iOS ne la relancerait plus avant que vous la rouvriez ;
+- couper le Bluetooth dans *Réglages* a le même effet (le bouton du Centre de contrôle ne gêne pas) ;
+- après un redémarrage de l'iPhone, rien ne se passe avant le premier déverrouillage.
 
 ## Sécurités
 Les mêmes que l'ESP32 (voir `HorlogeF900e/Trames.swift`) :
@@ -15,7 +23,8 @@ Les mêmes que l'ESP32 (voir `HorlogeF900e/Trames.swift`) :
 - année entre 2026 et 2035 ;
 - au plus 3 réglages par jour ;
 - relecture 2 s après chaque réglage (±2 s) ;
-- confirmation demandée avant chaque réglage.
+- confirmation demandée avant chaque réglage manuel ;
+- en mode automatique : un seul contrôle par allumage de l'écran, et un seul nouvel essai si la relecture échoue.
 
 ## Sans Mac : GitHub Actions et TestFlight
 Un Mac de GitHub compile l'appli à chaque modification du dossier `ios/` (onglet *Actions*, workflow *Appli iPhone*). Le même workflow peut aussi l'envoyer sur TestFlight. Tout se règle depuis un navigateur.
