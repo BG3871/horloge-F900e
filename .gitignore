@@ -3,3 +3,8 @@ esp32/include/secrets.h
 esp32/.pio/
 __pycache__/
 sauvegarde-heure-*.txt
+# Appli iPhone : fichiers générés par XcodeGen et Xcode
+ios/*.xcodeproj/
+ios/HorlogeF900e/Info.plist
+xcuserdata/
+DerivedData/

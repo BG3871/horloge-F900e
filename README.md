@@ -101,6 +101,9 @@ pio device monitor
 ```
 À chaque démarrage, la carte réaffiche tout son journal, puis continue en direct. L'ouverture du port la redémarre en général ; sinon, appuyez sur son bouton **RST**.
 
+## Appli iPhone (prototype)
+Une appli iPhone qui lit et règle l'heure de l'écran sans ESP32 est en préparation, voir [ios/README.md](ios/README.md). Elle n'est pas encore testée sur un vélo.
+
 ## Outil PC : `outils/ble_heure.py`
 Lecture et réglage manuel de l'heure depuis un ordinateur, utiles pour vérifier le travail de la carte.
 ```
