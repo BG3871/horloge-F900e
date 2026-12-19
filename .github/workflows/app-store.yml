@@ -1,0 +1,79 @@
+# Fiche App Store : captures d'écran sur un simulateur, puis envoi de la fiche (textes et captures)
+# sur App Store Connect avec fastlane. Ne soumet rien à la revue et n'envoie pas de build :
+# le build vient du workflow « Appli iPhone », la soumission se fait dans App Store Connect.
+name: Fiche App Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      envoyer:
+        description: "Envoyer la fiche sur App Store Connect (sinon : captures seulement)"
+        type: boolean
+        default: true
+
+jobs:
+  fiche:
+    name: Captures et fiche
+    runs-on: macos-26
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      BUNDLE_ID: ${{ vars.BUNDLE_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+      - name: Compiler pour le simulateur
+        working-directory: ios
+        run: |
+          xcodegen
+          xcodebuild -project HorlogeF900e.xcodeproj -scheme HorlogeF900e -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: Captures d'écran (iPhone 6,9 pouces, mode démonstration)
+        working-directory: ios
+        run: |
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name 'HorlogeF900e.app' -maxdepth 2 | head -1)
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          c = [(r, x) for r, l in d.items() if "iOS" in r for x in l if "Pro Max" in x["name"]]
+          c.sort(key=lambda t: (t[0], t[1]["name"]))
+          print(c[-1][1]["udid"]); print(c[-1][1]["name"], c[-1][0], file=sys.stderr)')
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 \
+            --cellularMode active --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$UDID" "$APP"
+          DOSSIER=fastlane/screenshots/fr-FR
+          mkdir -p "$DOSSIER"
+          capture() {
+            xcrun simctl ui "$UDID" appearance "$1"
+            xcrun simctl terminate "$UDID" "$BUNDLE_SIM" 2>/dev/null || true
+            xcrun simctl launch "$UDID" "$BUNDLE_SIM" -demo -AppleLanguages "(fr)" -AppleLocale fr_FR
+            sleep 6
+            xcrun simctl io "$UDID" screenshot "$DOSSIER/$2.png"
+          }
+          BUNDLE_SIM=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
+          capture light 1-clair
+          capture dark 2-sombre
+          sips -g pixelWidth -g pixelHeight "$DOSSIER"/*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: captures
+          path: ios/fastlane/screenshots
+      - name: Envoyer la fiche sur App Store Connect
+        if: inputs.envoyer
+        working-directory: ios
+        run: |
+          python3 -c 'import json, os; json.dump({"key_id": os.environ["ASC_KEY_ID"], "issuer_id": os.environ["ASC_ISSUER_ID"], "key": os.environ["ASC_KEY_P8"], "in_house": False}, open(os.environ["RUNNER_TEMP"] + "/asc.json", "w"))'
+          command -v fastlane || gem install fastlane --no-document
+          fastlane deliver --api_key_path "$RUNNER_TEMP/asc.json" \
+            --app_identifier "$BUNDLE_ID" --platform ios --app_version 1.0 \
+            --metadata_path fastlane/metadata --screenshots_path fastlane/screenshots \
+            --overwrite_screenshots --skip_binary_upload --force \
+            --submit_for_review false --run_precheck_before_submit false
+      - name: Effacer la clé
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc.json"

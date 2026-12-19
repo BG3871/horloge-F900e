@@ -1,0 +1,1 @@
+Fini l'écran qui avance : l'heure du vélo est remise à l'heure de l'iPhone à chaque allumage.

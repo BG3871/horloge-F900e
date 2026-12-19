@@ -8,3 +8,6 @@ ios/*.xcodeproj/
 ios/HorlogeF900e/Info.plist
 xcuserdata/
 DerivedData/
+# Captures générées par le workflow « Fiche App Store »
+ios/fastlane/screenshots/
+ios/fastlane/report.xml

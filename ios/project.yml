@@ -12,7 +12,7 @@ targets:
     info:
       path: HorlogeF900e/Info.plist
       properties:
-        CFBundleDisplayName: Horloge F900e
+        CFBundleDisplayName: Horloge vélo
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -28,7 +28,7 @@ targets:
         DEVELOPMENT_TEAM: ""
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.2"
+        MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"   # remplacé par le numéro de compilation GitHub pour TestFlight
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
