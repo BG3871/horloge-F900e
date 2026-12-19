@@ -20,7 +20,7 @@ final class ErgoClient: NSObject, ObservableObject {
     @Published private(set) var etatAuto = ""
     @Published var modeAuto: Bool {
         didSet {
-            guard modeAuto != oldValue else { return }
+            guard modeAuto != oldValue, !ErgoClient.demo else { return }
             defaults.set(modeAuto, forKey: cleModeAuto)
             modeAutoChange()
         }
@@ -49,7 +49,17 @@ final class ErgoClient: NSObject, ObservableObject {
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("journal.txt")
 
+    /// Mode démonstration (argument de lancement « -demo ») : journal d'exemple, sans Bluetooth.
+    /// Sert uniquement aux captures d'écran de l'App Store, faites sur un simulateur sans Bluetooth.
+    static let demo = ProcessInfo.processInfo.arguments.contains("-demo")
+
     override init() {
+        if ErgoClient.demo {
+            modeAuto = true
+            super.init()
+            remplirDemo()
+            return
+        }
         modeAuto = UserDefaults.standard.bool(forKey: "modeAuto")
         super.init()
         chargerJournal()
@@ -58,13 +68,34 @@ final class ErgoClient: NSObject, ObservableObject {
                                    options: [CBCentralManagerOptionRestoreIdentifierKey: identifiantRestauration])
     }
 
+    private func remplirDemo() {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let debut = Date().addingTimeInterval(-3 * 3600)
+        let lignes: [(TimeInterval, String)] = [
+            (0, "mode automatique activé"),
+            (1, "Bluetooth : actif"),
+            (2 * 3600, "— Écran allumé : vérification automatique —"),
+            (2 * 3600 + 1, "liaison prête (notifications actives)"),
+            (2 * 3600 + 1, "lecture : écart = +47 s"),
+            (2 * 3600 + 3, "SET_TIME envoyé"),
+            (2 * 3600 + 5, "relecture : écart = +0 s"),
+            (2 * 3600 + 5, "réglage vérifié"),
+            (2 * 3600 + 1800, "écran éteint ou hors de portée : en attente du prochain allumage"),
+        ]
+        journal = lignes.map { "\(f.string(from: debut.addingTimeInterval($0.0))) \($0.1)" }
+        dernierEcart = 0
+        bluetoothPret = true
+        etatAuto = "En attente de l'allumage de l'écran"
+    }
+
     var journalTexte: String { journal.joined(separator: "\n") }
     var ecranConnu: Bool { defaults.string(forKey: cleIdentifiant) != nil }
 
     // MARK: - Actions de l'interface
 
     func lancer(_ op: Operation) {
-        guard !occupe else { return }
+        guard !occupe, !ErgoClient.demo else { return }
         guard central.state == .poweredOn else {
             noter("Bluetooth indisponible : \(texteEtat(central.state))")
             return
@@ -76,6 +107,7 @@ final class ErgoClient: NSObject, ObservableObject {
 
     /// Ce que voit l'iPhone : utile pour tester la cohabitation avec l'appli Decathlon.
     func diagnostic() {
+        guard !ErgoClient.demo else { return }
         noter("— Diagnostic —")
         noter("Bluetooth : \(texteEtat(central.state))")
         noter("écran mémorisé : \(defaults.string(forKey: cleIdentifiant) ?? "aucun")")
@@ -97,6 +129,7 @@ final class ErgoClient: NSObject, ObservableObject {
     }
 
     func oublierEcran() {
+        guard !ErgoClient.demo else { return }
         modeAuto = false
         defaults.removeObject(forKey: cleIdentifiant)
         defaults.removeObject(forKey: cleService)

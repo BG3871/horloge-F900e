@@ -1,0 +1,22 @@
+L'horloge de l'écran ERGO920 du vélo cargo électrique Btwin F900E avance, parfois de plusieurs minutes par semaine. Cette appli la remet à l'heure de votre iPhone, automatiquement.
+
+FONCTIONNEMENT
+• Activez le réglage automatique une fois : à chaque allumage du vélo, l'iPhone se connecte à l'écran en Bluetooth, lit son heure et la corrige si l'écart atteint 20 secondes.
+• L'appli travaille en arrière-plan : inutile de l'ouvrir. Une notification vous signale chaque réglage.
+• Vous pouvez aussi lire et régler l'heure à la demande.
+• L'heure de l'iPhone sert de référence : pas de Wi-Fi, pas de compte, pas d'Internet.
+• Compatible avec l'appli du fabricant, qui peut rester connectée au vélo.
+
+SÉCURITÉ
+• L'appli n'envoie à l'écran que deux commandes : lire l'heure et régler l'heure. Elle ne touche à aucun autre réglage du vélo.
+• Pas de réglage sous 20 s d'écart, ni au-delà de 2 h. Au plus 3 réglages par jour.
+• Chaque réglage est vérifié par une relecture de l'heure.
+• Un journal détaille chaque lecture et chaque réglage.
+
+CONFIDENTIALITÉ
+Aucune donnée collectée. Rien ne quitte votre iPhone.
+
+PRÉREQUIS
+L'iPhone doit être appairé avec l'écran du vélo (c'est le cas si vous utilisez déjà l'appli du fabricant). Sinon, mettez l'écran en mode appairage : bouton bas du choix d'assistance, jusqu'à ce que le logo Bluetooth clignote.
+
+Appli indépendante et open source, sans aucun lien avec Decathlon. Btwin, Decathlon et ERGO920 sont des marques de leurs propriétaires. Testée sur un écran en firmware 1.0.5.
